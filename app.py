@@ -1,6 +1,7 @@
 
 import streamlit as st
 import pandas as pd
+import requests
 from supabase import create_client
 
 st.set_page_config(
@@ -28,6 +29,80 @@ if "refresh_token" not in st.session_state:
 if "student_id" not in st.session_state:
     st.session_state.student_id = None
 
+
+def show_activation():
+    st.title("SEREM COMPUTER INSTITUTE")
+    st.subheader("Activate Your Student Account")
+
+    token = st.query_params.get("activate")
+
+    if not token:
+        st.error("Invalid or missing activation link.")
+        return
+
+    st.write("Create a password for your student account.")
+
+    with st.form("activation_form"):
+        password = st.text_input(
+            "Create Password",
+            type="password"
+        )
+
+        confirm_password = st.text_input(
+            "Confirm Password",
+            type="password"
+        )
+
+        submitted = st.form_submit_button(
+            "Activate Account",
+            use_container_width=True
+        )
+
+    if submitted:
+        if len(password) < 8:
+            st.warning("Your password must contain at least 8 characters.")
+            return
+
+        if password != confirm_password:
+            st.error("Your passwords do not match.")
+            return
+
+        try:
+            response = requests.post(
+                st.secrets["ACTIVATION_FUNCTION_URL"],
+                json={
+                    "token": token,
+                    "password": password
+                },
+                headers={
+                    "apikey": st.secrets["SUPABASE_KEY"],
+                    "Authorization": (
+                        "Bearer " + st.secrets["SUPABASE_KEY"]
+                    ),
+                    "Content-Type": "application/json"
+                },
+                timeout=30
+            )
+
+            if response.ok:
+                st.success(
+                    "Your account has been activated successfully!"
+                )
+                st.info(
+                    "You can now log in using your Student ID "
+                    "and new password."
+                )
+            else:
+                st.error(
+                    "Activation failed. Please contact SEREM CAFE "
+                    "for assistance."
+                )
+
+        except Exception:
+            st.error(
+                "Unable to contact the activation service. "
+                "Please try again later."
+            )
 
 def show_login():
     st.title("SEREM COMPUTER INSTITUTE")
@@ -225,9 +300,14 @@ def show_dashboard(client):
         st.rerun()
 
 
+
 # Main application
-if not st.session_state.access_token:
+if st.query_params.get("activate"):
+    show_activation()
+
+elif not st.session_state.access_token:
     show_login()
+
 else:
     try:
         supabase.auth.set_session(
@@ -242,3 +322,4 @@ else:
         st.session_state.refresh_token = None
         st.session_state.student_id = None
         st.rerun()
+
