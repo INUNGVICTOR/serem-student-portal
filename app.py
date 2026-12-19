@@ -200,6 +200,36 @@ def show_dashboard(client):
     with profile_tab:
         st.subheader("Student Information")
 
+        # Display student's passport photograph securely
+        passport_path = student.get("passport_url")
+
+        if passport_path:
+            try:
+                passport_result = (
+                    client.storage
+                    .from_("student-passports")
+                    .create_signed_url(passport_path, 3600)
+                )
+
+                passport_url = (
+                    passport_result.get("signedURL")
+                    or passport_result.get("signedUrl")
+                )
+
+                if passport_url:
+                    st.image(
+                        passport_url,
+                        caption="Student Passport Photograph",
+                        width=180
+                    )
+                else:
+                    st.info("Passport photograph is unavailable.")
+
+            except Exception:
+                st.info("Unable to load passport photograph.")
+        else:
+            st.info("No passport photograph uploaded.")
+
         st.write("**Full Name:**", student.get("full_name", "N/A"))
         st.write("**Phone Number:**", student.get("phone", "N/A"))
         st.write("**Address:**", student.get("address", "N/A"))
