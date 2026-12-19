@@ -2,7 +2,105 @@
 import streamlit as st
 import pandas as pd
 import requests
+from io import BytesIO
+from datetime import datetime
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
+)
 from supabase import create_client
+
+
+def make_pdf(title, rows, passport_bytes=None):
+    """Create a simple A4 PDF document and return its bytes."""
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4,
+        rightMargin=18 * mm, leftMargin=18 * mm,
+        topMargin=16 * mm, bottomMargin=16 * mm
+    )
+    styles = getSampleStyleSheet()
+    heading = ParagraphStyle(
+        "SEREMHeading", parent=styles["Title"],
+        alignment=TA_CENTER, textColor=colors.HexColor("#17365D"),
+        fontSize=17, leading=21, spaceAfter=5
+    )
+    subheading = ParagraphStyle(
+        "SEREMSubheading", parent=styles["Normal"],
+        alignment=TA_CENTER, fontSize=10, leading=14,
+        textColor=colors.HexColor("#555555")
+    )
+    story = [
+        Paragraph("SEREM COMPUTER INSTITUTE", heading),
+        Paragraph(title, subheading),
+        Spacer(1, 10 * mm)
+    ]
+
+    if passport_bytes:
+        try:
+            photo = Image(BytesIO(passport_bytes), width=32 * mm, height=38 * mm)
+            photo.hAlign = "RIGHT"
+            story.extend([photo, Spacer(1, 4 * mm)])
+        except Exception:
+            pass
+
+    table_data = [["DETAIL", "INFORMATION"]]
+    for label, value in rows:
+        safe_label = str(label).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        safe_value = str(value if value not in (None, "") else "N/A")
+        safe_value = safe_value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        table_data.append([Paragraph(safe_label, styles["BodyText"]),
+                           Paragraph(safe_value, styles["BodyText"])])
+
+    table = Table(table_data, colWidths=[55 * mm, 115 * mm], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#B7C9D6")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F3F6F9")]),
+        ("PADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(table)
+    story.extend([
+        Spacer(1, 12 * mm),
+        Paragraph("Official student document — generated from the SEREM Student Portal.",
+                  styles["Italic"])
+    ])
+    doc.build(story)
+    return buffer.getvalue()
+
+
+def get_student_passport_bytes(client, student):
+    """Fetch this student's own passport using their authenticated session."""
+    passport_path = student.get("passport_url")
+    if not passport_path:
+        return None
+    try:
+        result = client.storage.from_("student-passports").create_signed_url(
+            passport_path, 300
+        )
+        url = result.get("signedURL") or result.get("signedUrl")
+        if url:
+            response = requests.get(url, timeout=20)
+            if response.ok:
+                return response.content
+    except Exception:
+        return None
+    return None
+
+
+def display_value(value):
+    if value is None or value == "":
+        return "N/A"
+    if isinstance(value, (dict, list)):
+        return str(value)
+    return str(value)
 
 st.set_page_config(
     page_title="SEREM COMPUTER INSTITUTE - Student Portal",
@@ -191,10 +289,11 @@ def show_dashboard(client):
 
     st.divider()
 
-    profile_tab, payments_tab, attendance_tab = st.tabs([
+    profile_tab, payments_tab, attendance_tab, documents_tab = st.tabs([
         "My Profile",
         "My Payments",
-        "My Attendance"
+        "My Attendance",
+        "Forms & PDF Printing"
     ])
 
     with profile_tab:
@@ -285,11 +384,103 @@ def show_dashboard(client):
                     use_container_width=True,
                     hide_index=True
                 )
+
+                st.subheader("Download Payment Receipts")
+                for index, payment in enumerate(payments):
+                    receipt_rows = [
+                        ("Student Name", student.get("full_name")),
+                        ("Student ID", student.get("student_id")),
+                    ]
+                    for key, value in payment.items():
+                        if key == "student_id":
+                            continue
+                        label = key.replace("_", " ").title()
+                        if "amount" in key.lower() or "paid" in key.lower():
+                            try:
+                                value = f"₦{float(value):,.2f}"
+                            except (TypeError, ValueError):
+                                pass
+                        receipt_rows.append((label, display_value(value)))
+
+                    receipt_pdf = make_pdf(
+                        "STUDENT PAYMENT RECEIPT",
+                        receipt_rows
+                    )
+                    receipt_name = f"SEREM_Receipt_{student.get('student_id', 'Student')}_{index + 1}.pdf"
+                    st.download_button(
+                        "Download Receipt " + str(index + 1),
+                        data=receipt_pdf,
+                        file_name=receipt_name,
+                        mime="application/pdf",
+                        key=f"receipt_download_{index}"
+                    )
             else:
                 st.info("No payment records found.")
 
         except Exception:
             st.error("Unable to load your payment records.")
+
+    with documents_tab:
+        st.subheader("Student Forms & PDF Printing")
+        st.write(
+            "Download or print your official registration form and payment receipts."
+        )
+
+        course_name = "N/A"
+        course_fee = "N/A"
+        if student.get("course_id"):
+            try:
+                course_info = (
+                    client.table("courses")
+                    .select("*")
+                    .eq("id", student.get("course_id"))
+                    .execute()
+                )
+                if course_info.data:
+                    course_record = course_info.data[0]
+                    course_name = course_record.get(
+                        "course_name", course_record.get("name", "N/A")
+                    )
+                    if course_record.get("fee") is not None:
+                        course_fee = f"₦{float(course_record.get('fee')):,.2f}"
+            except Exception:
+                pass
+
+        registration_rows = [
+            ("Student ID", student.get("student_id")),
+            ("Full Name", student.get("full_name")),
+            ("Phone Number", student.get("phone")),
+            ("Address", student.get("address")),
+            ("Programme", course_name),
+            ("Course Fee", course_fee),
+            ("Registration Date", student.get("registration_date")),
+            ("Start Date", student.get("start_date")),
+            ("End Date", student.get("end_date")),
+            ("Parent/Guardian Name", student.get("parent_guardian_name")),
+            ("Relationship", student.get("relationship")),
+            ("Guardian Phone", student.get("guardian_phone")),
+            ("Guardian Address", student.get("guardian_address")),
+            ("Student Status", student.get("status")),
+        ]
+
+        passport_bytes = get_student_passport_bytes(client, student)
+        registration_pdf = make_pdf(
+            "STUDENT REGISTRATION FORM",
+            registration_rows,
+            passport_bytes
+        )
+        st.download_button(
+            "Download Registration Form (PDF)",
+            data=registration_pdf,
+            file_name=f"SEREM_Registration_{student.get('student_id', 'Student')}.pdf",
+            mime="application/pdf",
+            type="primary",
+            key="registration_form_pdf"
+        )
+        st.caption(
+            "After downloading, open the PDF and select Print. "
+            "Payment receipts are available in the My Payments tab."
+        )
 
     with attendance_tab:
         st.subheader("My Attendance Records")
