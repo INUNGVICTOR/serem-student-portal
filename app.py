@@ -396,6 +396,59 @@ def show_dashboard(client):
 
     with payments_tab:
         st.subheader("My Payment Records")
+
+        st.subheader("Tuition Fee Summary")
+
+        try:
+            course_result = (
+                client.table("courses")
+                .select("fee")
+                .eq("id", student.get("course_id"))
+                .single()
+                .execute()
+            )
+
+            payment_result = (
+                client.table("payments")
+                .select("amount")
+                .eq("student_id", student["id"])
+                .execute()
+            )
+
+            total_fee = float(course_result.data.get("fee") or 0)
+
+            total_paid = sum(
+                float(payment.get("amount") or 0)
+                for payment in (payment_result.data or [])
+            )
+
+            balance = max(0, total_fee - total_paid)
+
+            col1, col2, col3 = st.columns(3)
+
+            col1.metric(
+                "Total Course Fee",
+                f"₦{total_fee:,.2f}"
+            )
+
+            col2.metric(
+                "Amount Paid",
+                f"₦{total_paid:,.2f}"
+            )
+
+            col3.metric(
+                "Outstanding Balance",
+                f"₦{balance:,.2f}"
+            )
+
+            if balance <= 0:
+                st.success("Tuition payment status: FULLY PAID")
+            else:
+                st.warning("Tuition payment status: PAYMENT PENDING")
+
+        except Exception as e:
+            st.error(f"Unable to load tuition summary: {e}")
+
         st.divider()
         st.subheader("Pay School Fees Online")
 
