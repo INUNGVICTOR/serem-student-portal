@@ -101,7 +101,36 @@ def display_value(value):
     if isinstance(value, (dict, list)):
         return str(value)
     return str(value)
+def call_payment_function(function_name, access_token, payload):
+    """Securely communicate with the Supabase payment functions."""
+    function_url = (
+        SUPABASE_URL.rstrip("/")
+        + "/functions/v1/"
+        + function_name
+    )
 
+    response = requests.post(
+        function_url,
+        json=payload,
+        headers={
+            "apikey": SUPABASE_KEY,
+            "Authorization": "Bearer " + access_token,
+            "Content-Type": "application/json"
+        },
+        timeout=60
+    )
+
+    try:
+        result = response.json()
+    except ValueError:
+        raise Exception("Invalid response from payment service.")
+
+    if not response.ok or not result.get("success"):
+        raise Exception(
+            result.get("error", "Payment service request failed.")
+        )
+
+    return result
 st.set_page_config(
     page_title="SEREM COMPUTER INSTITUTE - Student Portal",
     page_icon="🎓",
@@ -367,7 +396,201 @@ def show_dashboard(client):
 
     with payments_tab:
         st.subheader("My Payment Records")
+        st.divider()
+        st.subheader("Pay School Fees Online")
 
+        st.write(
+            "Make secure payments using your ATM card or other "
+            "available Paystack payment methods."
+        )
+
+        if st.button(
+            "Pay Tuition Fee with Paystack",
+            type="primary",
+            use_container_width=True
+        ):
+            try:
+                payment = call_payment_function(
+                    "initialize-paystack-payment",
+                    st.session_state.access_token,
+                    {"purpose": "tuition"}
+                )
+
+                st.session_state.paystack_reference = payment["reference"]
+
+                st.success("Payment link generated successfully.")
+                st.link_button(
+                    "Proceed to Pay ₦{:,.2f}".format(
+                        float(payment["amount"])
+                    ),
+                    payment["authorization_url"]
+                )
+
+            except Exception as e:
+                st.error(str(e))
+
+        if st.session_state.get("paystack_reference"):
+            st.info(
+                "After completing payment, return here and verify it."
+            )
+
+            if st.button("Verify My Paystack Payment"):
+                try:
+                    verification = call_payment_function(
+                        "verify-paystack-payment",
+                        st.session_state.access_token,
+                        {
+                            "reference":
+                                st.session_state.paystack_reference
+                        }
+                    )
+
+                    st.success(
+                        verification.get(
+                            "message",
+                            "Payment verified successfully."
+                        )
+                    )
+
+                    st.session_state.paystack_reference = None
+                    st.rerun()
+
+                except Exception as e:
+                    st.error(str(e))
+        st.divider()
+        st.subheader("Certificate Generation")
+
+        st.write("Certificate generation fee: ₦3,000")
+
+        if st.button(
+            "Pay ₦3,000 Certificate Fee with Paystack",
+            use_container_width=True
+        ):
+            try:
+                certificate_payment = call_payment_function(
+                    "initialize-paystack-payment",
+                    st.session_state.access_token,
+                    {"purpose": "certificate"}
+                )
+
+                st.session_state.certificate_reference = (
+                    certificate_payment["reference"]
+                )
+
+                st.success("Certificate payment link generated.")
+
+                st.link_button(
+                    "Proceed to Pay ₦3,000",
+                    certificate_payment["authorization_url"]
+                )
+
+            except Exception as e:
+                st.error(str(e))
+
+        
+        # Verify certificate payments using saved database references
+        try:
+            certificate_transactions = (
+                client.table("payment_transactions")
+                .select("*")
+                .eq("student_id", student["id"])
+                .eq("purpose", "certificate")
+                .order("created_at", desc=True)
+                .execute()
+            )
+
+            certificate_records = certificate_transactions.data or []
+
+            for transaction in certificate_records:
+                if transaction["payment_status"] == "success":
+                    st.success("Certificate payment successfully verified.")
+
+                elif transaction["payment_status"] == "pending":
+                    st.warning("Certificate payment is awaiting verification.")
+
+                    if st.button(
+                        "Verify Certificate Payment",
+                        key=f"verify_certificate_{transaction['id']}",
+                        use_container_width=True
+                    ):
+                        try:
+                            verification = call_payment_function(
+                                "verify-paystack-payment",
+                                st.session_state.access_token,
+                                {
+                                    "reference": transaction["reference"]
+                                }
+                            )
+
+                            st.success(
+                                verification.get(
+                                    "message",
+                                    "Certificate payment verified."
+                                )
+                            )
+                            st.rerun()
+
+                        except Exception as e:
+                            st.error(str(e))
+
+                elif transaction["payment_status"] == "failed":
+                    st.error("This certificate payment was unsuccessful.")
+
+        except Exception as e:
+            st.error(f"Unable to check certificate payment: {e}")
+        # Download existing certificate generated by Admin Dashboard
+        st.subheader("Download Your Certificate")
+
+        try:
+            if any(
+                transaction.get("payment_status") == "success"
+                and transaction.get("purpose") == "certificate"
+                for transaction in certificate_records
+            ):
+                certificate_result = (
+                    client.table("certificates")
+                    .select("certificate_number, issue_date, file_url")
+                    .eq("student_id", student["id"])
+                    .order("id", desc=True)
+                    .limit(1)
+                    .execute()
+                )
+
+                issued_certificates = certificate_result.data or []
+
+                if issued_certificates:
+                    issued_certificate = issued_certificates[0]
+
+                    certificate_file = (
+                        client.storage
+                        .from_("student-certificates")
+                        .download(issued_certificate["file_url"])
+                    )
+
+                    st.success(
+                        "Your certificate is available."
+                    )
+
+                    st.download_button(
+                        "DOWNLOAD MY CERTIFICATE",
+                        data=certificate_file,
+                        file_name=f'{issued_certificate["certificate_number"]}.pdf',
+                        mime="application/pdf",
+                        use_container_width=True,
+                    )
+                else:
+                    st.info(
+                        "Your payment is verified, but your certificate "
+                        "has not yet been generated by the administrator."
+                    )
+            else:
+                st.info(
+                    "Complete and verify your certificate payment "
+                    "to access your certificate."
+                )
+
+        except Exception as e:
+            st.error(f"Unable to load your certificate: {e}")
         try:
             payment_result = (
                 client.table("payments")
