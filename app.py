@@ -137,6 +137,50 @@ st.set_page_config(
     layout="wide"
 )
 
+# SEREM STUDENT PORTAL - BACKGROUND DESIGN
+st.markdown("""
+<style>
+.stApp {
+    background:
+        radial-gradient(circle at top right,
+        rgba(30, 100, 190, 0.10), transparent 35%),
+        linear-gradient(135deg, #ffffff 0%,
+        #f1f6ff 55%, #e5efff 100%);
+}
+
+[data-testid="stHeader"] {
+    background: rgba(255, 255, 255, 0.85);
+}
+
+[data-testid="stSidebar"] {
+    background: linear-gradient(
+        180deg, #173f78 0%, #0b2850 100%
+    );
+}
+
+[data-testid="stSidebar"] * {
+    color: white;
+}
+
+h1, h2, h3 {
+    color: #173f78;
+}
+
+.stButton > button {
+    background: linear-gradient(90deg, #173f78, #2868b2);
+    color: white;
+    border: 1px solid #d6ae45;
+    border-radius: 9px;
+    font-weight: bold;
+}
+
+.stButton > button:hover {
+    border: 1px solid #d6ae45;
+    color: #ffffff;
+}
+</style>
+""", unsafe_allow_html=True)
+
 # Connect to Supabase
 try:
     SUPABASE_URL = st.secrets["SUPABASE_URL"]
@@ -231,10 +275,116 @@ def show_activation():
                 "Please try again later."
             )
 
+def show_public_certificate_application():
+    st.subheader("Public Certificate Application")
+    st.write("Apply for a SEREM Computer Institute certificate without creating a student account.")
+    st.info("Certificate application fee: ₦5,000")
+
+    courses = [
+        "Computer Appreciation",
+        "Microsoft Word",
+        "Microsoft Excel",
+        "CorelDRAW",
+        "Graphic Design",
+        "Desktop Publishing",
+        "Computer Maintenance",
+        "Internet and Online Services",
+        "Web Design",
+        "Artificial Intelligence",
+        "App Development",
+    ]
+
+    reference = st.query_params.get("reference")
+
+    if reference and reference.startswith("SEREM-CERT-"):
+        if st.session_state.get("last_public_payment_reference") != reference:
+            try:
+                response = requests.post(
+                    "https://shvtvelzigcirzjbnqwb.supabase.co/functions/v1/verify-public-certificate-payment",
+                    headers={
+                        "apikey": st.secrets["SUPABASE_KEY"],
+                        "Authorization": "Bearer " + st.secrets["SUPABASE_KEY"],
+                        "Content-Type": "application/json",
+                    },
+                    json={"reference": reference},
+                    timeout=60,
+                )
+
+                result = response.json()
+
+                if response.ok and result.get("success"):
+                    st.session_state.last_public_payment_reference = reference
+                    st.success("Payment verified successfully!")
+                    st.info("Your application is awaiting SEREM administrator approval.")
+                else:
+                    st.error(result.get("error", "Payment verification was unsuccessful."))
+
+            except Exception:
+                st.error("Unable to verify payment right now. Please try again later.")
+
+    with st.form("public_certificate_application"):
+        full_name = st.text_input("Applicant's Full Name")
+        email = st.text_input("Email Address")
+        phone = st.text_input("Phone Number")
+        course_name = st.selectbox("Course Completed", courses)
+
+        completed = st.checkbox(
+            "I confirm that I have completed this course and that my information is correct."
+        )
+
+        submitted = st.form_submit_button(
+            "Apply and Proceed to Payment",
+            use_container_width=True
+        )
+
+    if submitted:
+        if not full_name.strip() or not email.strip() or not phone.strip():
+            st.warning("Please complete your name, email address and phone number.")
+            return
+
+        if not completed:
+            st.warning("Please confirm that you have completed the selected course.")
+            return
+
+        try:
+            response = requests.post(
+                "https://shvtvelzigcirzjbnqwb.supabase.co/functions/v1/initialize-public-certificate-payment",
+                headers={
+                    "apikey": st.secrets["SUPABASE_KEY"],
+                    "Authorization": "Bearer " + st.secrets["SUPABASE_KEY"],
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "full_name": full_name.strip(),
+                    "email": email.strip(),
+                    "phone": phone.strip(),
+                    "course_name": course_name,
+                },
+                timeout=60,
+            )
+
+            result = response.json()
+
+            if response.ok and result.get("success"):
+                st.success("Your application has been created.")
+                st.write("Application Reference:", result["application_reference"])
+                st.link_button(
+                    "Proceed to Paystack Payment (₦5,000)",
+                    result["authorization_url"],
+                    use_container_width=True
+                )
+            else:
+                st.error(result.get("error", "Unable to create your application."))
+
+        except Exception:
+            st.error("Connection error. Please try again later.")
+
+    st.divider()
 def show_login():
     st.title("SEREM COMPUTER INSTITUTE")
     st.subheader("Student Portal")
     st.write("Login with your Student ID and password.")
+    show_public_certificate_application()
 
     with st.form("student_login"):
         student_id = st.text_input(
